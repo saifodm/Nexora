@@ -4322,3 +4322,41 @@ select option:checked {
 .nexora-admin-audit-content p { margin:0;color:#b9b4c9;font-size:11px;line-height:1.5;overflow-wrap:anywhere; }
 .nexora-admin-audit-content small { color:#85839a;font-size:10px;line-height:1.5; }
 @media(max-width:760px) { .nexora-admin-mod-form-grid { grid-template-columns:1fr; } .nexora-admin-mod-footer,.nexora-admin-mod-list-heading { align-items:stretch;flex-direction:column; } .nexora-admin-mod-footer>div { justify-content:flex-start; } .nexora-admin-mod-tabs { align-self:flex-start; } }
+
+
+/* Nexora System messages */
+.nexora-system-nav { position: relative; }
+.nexora-system-page { flex: 1; min-height: 0; overflow-y: auto; padding: 34px clamp(18px, 4vw, 56px) 48px; background: var(--chat-bg, #313338); }
+.nexora-system-intro { display: flex; align-items: center; gap: 16px; max-width: 860px; margin: 0 auto 28px; padding-bottom: 22px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.nexora-system-mark, .nexora-system-warning-icon { display: grid; place-items: center; flex: 0 0 auto; color: #fff; background: linear-gradient(145deg,#5865f2,#7c5ce7); border-radius: 16px; }
+.nexora-system-mark { width: 52px; height: 52px; }
+.nexora-system-eyebrow { color: #9da4ff; font-size: 10px; font-weight: 800; letter-spacing: .13em; }
+.nexora-system-intro h1 { margin: 4px 0 3px; color: #f2f3f5; font-size: 23px; }
+.nexora-system-intro p { margin: 0; color: #b5bac1; font-size: 13px; }
+.nexora-system-thread { max-width: 860px; margin: 0 auto; display: grid; gap: 16px; }
+.nexora-system-warning { overflow: hidden; border: 1px solid rgba(237,181,74,.28); border-radius: 12px; background: #2b2d31; box-shadow: 0 8px 26px rgba(0,0,0,.12); }
+.nexora-system-warning-head { display: flex; align-items: center; gap: 12px; padding: 17px 19px; background: rgba(237,181,74,.07); border-bottom: 1px solid rgba(237,181,74,.16); }
+.nexora-system-warning-icon { width: 38px; height: 38px; border-radius: 12px; color: #f0c36b; background: rgba(237,181,74,.13); }
+.nexora-system-warning-head strong { display: block; color: #f2f3f5; font-size: 14px; }
+.nexora-system-warning-head small { display: block; margin-top: 3px; color: #aeb3bb; font-size: 11px; }
+.nexora-system-warning-tag { margin-left: auto; padding: 5px 8px; border-radius: 6px; color: #f0c36b; background: rgba(237,181,74,.12); font-size: 9px; font-weight: 800; letter-spacing: .08em; }
+.nexora-system-warning-body { padding: 19px; color: #dbdee3; font-size: 13px; line-height: 1.6; }
+.nexora-system-warning-body > p { margin: 0 0 13px; }
+.nexora-system-reason { margin: 15px 0; padding: 12px 14px; border-left: 3px solid #e0ad4f; border-radius: 5px; background: rgba(0,0,0,.17); }
+.nexora-system-reason span { color: #e6bb6d; font-size: 9px; font-weight: 800; letter-spacing: .1em; }
+.nexora-system-reason p { margin: 4px 0 0; color: #f2f3f5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.nexora-system-warning-body .nexora-system-expiry { color: #b8bdc6; font-size: 11px; }
+.nexora-system-warning-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 19px; border-top: 1px solid rgba(255,255,255,.07); }
+.nexora-system-warning-footer > span { color: #969da7; font-size: 11px; }
+.nexora-system-warning-footer button, .nexora-system-empty button { border: 0; border-radius: 7px; padding: 9px 14px; color: #fff; background: #5865f2; font-size: 12px; font-weight: 700; cursor: pointer; }
+.nexora-system-warning-footer button:disabled { opacity: .6; cursor: wait; }
+.nexora-system-empty { display: grid; justify-items: center; gap: 10px; padding: 70px 20px; color: #aeb4bd; text-align: center; }
+.nexora-system-empty > svg { color: #8d96ff; }
+.nexora-system-empty h2 { margin: 0; color: #f2f3f5; font-size: 20px; }
+.nexora-system-empty p { margin: 0 0 8px; font-size: 13px; }
+@media (max-width: 640px) {
+  .nexora-system-page { padding: 22px 14px 32px; }
+  .nexora-system-warning-tag { display: none; }
+  .nexora-system-warning-footer { align-items: flex-start; flex-direction: column; }
+  .nexora-system-warning-footer button { width: 100%; }
+}
