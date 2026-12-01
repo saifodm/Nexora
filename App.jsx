@@ -348,6 +348,8 @@ export default function App() {
   const [globalModerationBusy, setGlobalModerationBusy] = useState(false)
   const [moderationLoading, setModerationLoading] = useState(false)
   const [moderationListTab, setModerationListTab] = useState('warnings')
+  const [pendingGlobalWarnings, setPendingGlobalWarnings] = useState([])
+  const [warningAcknowledgingId, setWarningAcknowledgingId] = useState('')
   const [friendRequests, setFriendRequests] = useState([])
   const [friends, setFriends] = useState([])
   const [friendSearch, setFriendSearch] = useState('')
@@ -380,6 +382,22 @@ export default function App() {
     })
     return () => { alive = false; listener.subscription.unsubscribe() }
   }, [])
+
+  // Load active global warnings for the signed-in user. They remain pending until acknowledged.
+  useEffect(() => {
+    if (!session?.user?.id) { setPendingGlobalWarnings([]); return }
+    let cancelled = false
+    async function loadPendingGlobalWarnings() {
+      const { data, error } = await supabase.rpc('nexora_get_pending_global_warnings')
+      if (cancelled) return
+      if (error) { setNotice(`Could not load Nexora system messages: ${error.message}`); return }
+      const warnings = data || []
+      setPendingGlobalWarnings(warnings)
+      if (warnings.length) { setHomeMode(true); setActiveDm(null); setMainView('system') }
+    }
+    loadPendingGlobalWarnings()
+    return () => { cancelled = true }
+  }, [session?.user?.id])
 
   useEffect(() => {
     if (!session) {
@@ -716,6 +734,19 @@ export default function App() {
       setDmBusy(false)
     }
     setGifPicker(''); setGifQuery(''); setGifResults([])
+  }
+
+  async function acknowledgeGlobalWarning(warning) {
+    if (!warning?.id || warningAcknowledgingId) return
+    setWarningAcknowledgingId(warning.id)
+    const { data, error } = await supabase.rpc('nexora_mark_warning_delivered', { _warning_id: warning.id })
+    if (error || data !== true) {
+      setNotice(error ? `Could not acknowledge warning: ${error.message}` : 'This warning could not be acknowledged. Please try again.')
+      setWarningAcknowledgingId('')
+      return
+    }
+    setPendingGlobalWarnings(previous => previous.filter(item => item.id !== warning.id))
+    setWarningAcknowledgingId('')
   }
 
   function renderMessageContent(content) {
@@ -2571,6 +2602,7 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
       {homeMode && <>
         <button className={`nexora-friends-nav ${mainView === 'friends' ? 'active' : ''}`} onClick={() => { setMainView('friends'); setActiveDm(null) }}><Users size={17}/> Friends {friendRequests.filter(r => r.friend_id === session.user.id).length > 0 ? <span className="nexora-friend-nav-badge">{friendRequests.filter(r => r.friend_id === session.user.id).length}</span> : <span>{friends.length}</span>}</button>
         <button className={`nexora-friends-nav ${mainView === 'dm' ? 'active' : ''}`} onClick={() => { setMainView('dm'); setActiveDm(null) }}><MessageSquare size={17}/> Direct Messages</button>
+        <button className={`nexora-friends-nav nexora-system-nav ${mainView === 'system' ? 'active' : ''}`} onClick={() => { setMainView('system'); setActiveDm(null) }}><ShieldAlert size={17}/> Nexora System {pendingGlobalWarnings.length > 0 && <span className="nexora-friend-nav-badge">{pendingGlobalWarnings.length}</span>}</button>
       </>}
       {homeMode && <div className="nexora-home-dm-list">
         <div className="nexora-home-dm-heading"><span>DIRECT MESSAGES</span><button title="Find people" onClick={() => { setMainView('friends'); setActiveDm(null) }}><Plus size={16}/></button></div>
@@ -2908,6 +2940,14 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
                 })}</div>}</div>}
               </section>}
             </main>
+          </div>
+        </div>
+      </> : mainView === 'system' ? <>
+        <header className="chat-header"><div className="channel-heading"><ShieldAlert size={20}/><strong>Nexora System</strong><span className="header-separator"/><span className="channel-description">Official account and moderation messages</span></div></header>
+        <div className="nexora-system-page">
+          <div className="nexora-system-intro"><span className="nexora-system-mark"><ShieldAlert size={23}/></span><div><span className="nexora-system-eyebrow">OFFICIAL NEXORA MESSAGES</span><h1>Nexora System</h1><p>Important account notices appear here.</p></div></div>
+          <div className="nexora-system-thread">
+            {pendingGlobalWarnings.length ? pendingGlobalWarnings.map(warning => <article className="nexora-system-warning" key={warning.id}><div className="nexora-system-warning-head"><span className="nexora-system-warning-icon"><ShieldAlert size={19}/></span><div><strong>Account Warning</strong><small>Nexora Moderation · {new Date(warning.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small></div><span className="nexora-system-warning-tag">GLOBAL WARNING</span></div><div className="nexora-system-warning-body"><p>Your account has received a global warning from Nexora moderation.</p><div className="nexora-system-reason"><span>REASON</span><p>{warning.reason}</p></div>{warning.expires_at && <p className="nexora-system-expiry">Expires: {new Date(warning.expires_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</p>}<p>Please review Nexora's community rules to avoid further moderation action.</p></div><div className="nexora-system-warning-footer"><span>This notice is visible only to you.</span><button type="button" disabled={warningAcknowledgingId === warning.id} onClick={() => acknowledgeGlobalWarning(warning)}>{warningAcknowledgingId === warning.id ? 'Acknowledging…' : 'I understand'}</button></div></article>) : <div className="nexora-system-empty"><ShieldCheck size={34}/><h2>You're all caught up</h2><p>There are no new Nexora system messages.</p><button type="button" onClick={() => setMainView('friends')}>Back to Friends</button></div>}
           </div>
         </div>
       </> : mainView === 'friends' ? <>
