@@ -360,6 +360,14 @@ export default function App() {
   const [dmDraft, setDmDraft] = useState('')
   const [dmBusy, setDmBusy] = useState(false)
   const [dmTab, setDmTab] = useState('messages')
+  const [dmReplyTo, setDmReplyTo] = useState(null)
+  const [dmEditingId, setDmEditingId] = useState('')
+  const [dmEditDraft, setDmEditDraft] = useState('')
+  const [dmPins, setDmPins] = useState([])
+  const [dmMenuMessageId, setDmMenuMessageId] = useState('')
+  const [dmTypingUsers, setDmTypingUsers] = useState([])
+  const dmTypingChannelRef = useRef(null)
+  const dmTypingTimersRef = useRef({})
   const [channelTypingUsers, setChannelTypingUsers] = useState([])
   const channelTypingChannelRef = useRef(null)
   const channelTypingTimersRef = useRef({})
@@ -542,7 +550,7 @@ export default function App() {
     let cancelled = false
     async function loadDmMessages() {
       const { data, error } = await supabase.from('dm_messages')
-        .select('id, conversation_id, sender_id, content, created_at')
+        .select('id, conversation_id, sender_id, content, created_at, edited_at, reply_to_id')
         .eq('conversation_id', activeDm.id).order('created_at', { ascending: true }).limit(200)
       if (cancelled) return
       if (error) { setNotice(`Could not load private messages: ${error.message}`); return }
@@ -552,9 +560,77 @@ export default function App() {
     const sub = supabase.channel(`dm-messages-${activeDm.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages', filter: `conversation_id=eq.${activeDm.id}` }, payload => {
         if (!cancelled) setDmMessages(previous => previous.some(m => m.id === payload.new.id) ? previous : [...previous, payload.new])
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'dm_messages', filter: `conversation_id=eq.${activeDm.id}` }, payload => {
+        if (!cancelled) setDmMessages(previous => previous.map(message => message.id === payload.new.id ? { ...message, ...payload.new } : message))
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'dm_messages', filter: `conversation_id=eq.${activeDm.id}` }, payload => {
+        if (!cancelled) setDmMessages(previous => previous.filter(message => message.id !== payload.old.id))
       }).subscribe()
     return () => { cancelled = true; supabase.removeChannel(sub) }
   }, [session, activeDm?.id])
+
+  useEffect(() => {
+    if (!session || !activeDm || activeDm.status !== 'accepted') {
+      setDmPins([])
+      return
+    }
+    let cancelled = false
+    async function loadDmPins() {
+      const { data, error } = await supabase.from('dm_message_pins')
+        .select('id, message_id, conversation_id, pinned_by, created_at')
+        .eq('conversation_id', activeDm.id)
+        .order('created_at', { ascending: false })
+      if (cancelled) return
+      if (error) { setNotice(`Could not load pinned messages: ${error.message}`); return }
+      setDmPins(data || [])
+    }
+    loadDmPins()
+    const pinsChannel = supabase.channel(`dm-pins-${activeDm.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dm_message_pins', filter: `conversation_id=eq.${activeDm.id}` }, loadDmPins)
+      .subscribe()
+    return () => { cancelled = true; supabase.removeChannel(pinsChannel) }
+  }, [session?.user?.id, activeDm?.id, activeDm?.status])
+
+  useEffect(() => {
+    if (!session || !activeDm || activeDm.status !== 'accepted') {
+      setDmTypingUsers([])
+      return
+    }
+    const typingChannel = supabase.channel(`dm-typing-${activeDm.id}`, { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if (!payload?.userId || payload.userId === session.user.id) return
+        if (payload.isTyping) {
+          setDmTypingUsers(previous => [...previous.filter(user => user.userId !== payload.userId), { userId: payload.userId, displayName: payload.displayName || 'Someone' }])
+          clearTimeout(dmTypingTimersRef.current[payload.userId])
+          dmTypingTimersRef.current[payload.userId] = setTimeout(() => {
+            setDmTypingUsers(previous => previous.filter(user => user.userId !== payload.userId))
+          }, 3000)
+        } else {
+          clearTimeout(dmTypingTimersRef.current[payload.userId])
+          setDmTypingUsers(previous => previous.filter(user => user.userId !== payload.userId))
+        }
+      })
+      .subscribe()
+    dmTypingChannelRef.current = typingChannel
+    return () => {
+      dmTypingChannelRef.current = null
+      Object.values(dmTypingTimersRef.current).forEach(clearTimeout)
+      dmTypingTimersRef.current = {}
+      setDmTypingUsers([])
+      supabase.removeChannel(typingChannel)
+    }
+  }, [session?.user?.id, activeDm?.id, activeDm?.status])
+
+  function handleDmDraftChange(value) {
+    setDmDraft(value)
+    if (!session || !activeDm || !dmTypingChannelRef.current) return
+    dmTypingChannelRef.current.send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { userId: session.user.id, displayName: profile?.display_name || 'Someone', isTyping: Boolean(value.trim()) }
+    })
+  }
 
   async function sendFriendRequest(memberId) {
     if (!memberId || memberId === session.user.id) return
@@ -771,13 +847,58 @@ export default function App() {
     if (activeDm.status === 'pending' && !isPendingOutgoing) { setNotice('Accept this message request before replying.'); return }
     if (isPendingOutgoing && dmMessages.length > 0) { setNotice('Your message request has already been sent. Wait for them to accept.'); return }
     setDmBusy(true)
-    const { data, error } = await supabase.from('dm_messages').insert({ conversation_id: activeDm.id, sender_id: session.user.id, content }).select('id, conversation_id, sender_id, content, created_at').single()
+    const payload = { conversation_id: activeDm.id, sender_id: session.user.id, content }
+    if (activeDm.status === 'accepted' && dmReplyTo?.id) payload.reply_to_id = dmReplyTo.id
+    const { data, error } = await supabase.from('dm_messages').insert(payload)
+      .select('id, conversation_id, sender_id, content, created_at, edited_at, reply_to_id').single()
     if (error) setNotice(`Private message not sent: ${error.message}`)
     else {
       setDmDraft('')
+      setDmReplyTo(null)
+      handleDmDraftChange('')
       if (data) setDmMessages(previous => previous.some(message => message.id === data.id) ? previous : [...previous, data])
     }
     setDmBusy(false)
+  }
+
+  async function saveDmMessageEdit(message) {
+    const content = dmEditDraft.trim()
+    if (!content || !message || message.sender_id !== session.user.id) return
+    const { data, error } = await supabase.from('dm_messages')
+      .update({ content, edited_at: new Date().toISOString() })
+      .eq('id', message.id)
+      .select('id, conversation_id, sender_id, content, created_at, edited_at, reply_to_id')
+      .single()
+    if (error) { setNotice(`Could not edit message: ${error.message}`); return }
+    setDmMessages(previous => previous.map(item => item.id === message.id ? { ...item, ...data } : item))
+    setDmEditingId('')
+    setDmEditDraft('')
+  }
+
+  async function deleteDmMessage(message) {
+    if (!message || message.sender_id !== session.user.id) return
+    const { error } = await supabase.from('dm_messages').delete().eq('id', message.id)
+    if (error) { setNotice(`Could not delete message: ${error.message}`); return }
+    setDmMessages(previous => previous.filter(item => item.id !== message.id))
+    setDmPins(previous => previous.filter(pin => pin.message_id !== message.id))
+    if (dmReplyTo?.id === message.id) setDmReplyTo(null)
+    setDmMenuMessageId('')
+  }
+
+  async function toggleDmPin(message) {
+    if (!message || !activeDm || activeDm.status !== 'accepted') return
+    const existing = dmPins.find(pin => pin.message_id === message.id)
+    const result = existing
+      ? await supabase.from('dm_message_pins').delete().eq('id', existing.id)
+      : await supabase.from('dm_message_pins').insert({
+          message_id: message.id,
+          conversation_id: activeDm.id,
+          pinned_by: session.user.id
+        }).select('id, message_id, conversation_id, pinned_by, created_at').single()
+    if (result.error) { setNotice(`Could not ${existing ? 'unpin' : 'pin'} message: ${result.error.message}`); return }
+    if (existing) setDmPins(previous => previous.filter(pin => pin.id !== existing.id))
+    else if (result.data) setDmPins(previous => [result.data, ...previous.filter(pin => pin.id !== result.data.id)])
+    setDmMenuMessageId('')
   }
 
   // Supabase Presence broadcasts who is currently connected to Nexora.
@@ -2996,8 +3117,10 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
           <div className="nexora-dm-chat">{activeDm ? <>
             <div className="nexora-dm-heading">{(() => { const id = activeDm.user_one === session.user.id ? activeDm.user_two : activeDm.user_one; const member = allMembers.find(m => m.id === id); return <><Avatar name={member?.display_name} url={member?.avatar_url}/><div><strong>{member?.display_name || 'Nexora member'}</strong><small>{userTagLabel(member?.user_tag)} · {activeDm.status === 'pending' ? 'Message request' : 'Private conversation'}</small></div></> })()}</div>
             {activeDm.status === 'pending' && activeDm.requested_by !== session.user.id && <div className="nexora-message-request-banner"><strong>Message request</strong><p>This person isn't your friend yet. Accept to move this conversation into your DMs, or decline to remove it.</p><div><button onClick={() => acceptMessageRequest(activeDm)}>Accept</button><button className="secondary" onClick={() => declineMessageRequest(activeDm)}>Decline</button></div></div>}
-            <div className="nexora-dm-messages">{dmMessages.map(message => { const sender = message.sender_id === session.user.id ? profile : allMembers.find(member => member.id === message.sender_id); const senderName = sender?.display_name || (message.sender_id === session.user.id ? 'You' : 'Nexora member'); return <article className={`nexora-dm-message ${message.sender_id === session.user.id ? 'mine' : ''}`} key={message.id}><Avatar name={senderName} url={sender?.avatar_url} className={message.sender_id === session.user.id ? 'violet' : 'blue'}/><div className="nexora-dm-message-content"><div className="nexora-dm-message-meta"><strong>{senderName}</strong><time>{new Date(message.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</time></div><div className="nexora-rendered-message">{renderMessageContent(message.content)}</div>{renderReactions(message.id, 'dm')}</div></article>})}{!dmMessages.length && <div className="nexora-dm-empty">{activeDm.status === 'pending' ? 'No message has been sent yet.' : 'This is the beginning of your private conversation.'}</div>}</div>
-            {activeDm.status === 'accepted' ? <div className="nexora-composer-wrap"><form className="nexora-dm-composer" onSubmit={sendDirectMessage}><input value={dmDraft} onChange={event => setDmDraft(event.target.value)} placeholder="Write a private message…" maxLength={4000}/><EmojiGifTools kind="dm"/><button type="submit" disabled={!dmDraft.trim() || dmBusy}><Send size={17}/></button></form></div> : activeDm.requested_by === session.user.id ? <form className="nexora-dm-composer" onSubmit={sendDirectMessage}><input value={dmDraft} onChange={event => setDmDraft(event.target.value)} placeholder={dmMessages.length ? 'Request sent — waiting for acceptance' : 'Write your message request…'} maxLength={4000} disabled={dmMessages.length > 0}/><button type="submit" disabled={!dmDraft.trim() || dmBusy || dmMessages.length > 0}><Send size={17}/></button></form> : null}
+            {dmPins.length > 0 && <div className="nexora-dm-pinned-panel"><div className="nexora-dm-pinned-heading"><strong>📌 Pinned messages</strong><span>{dmPins.length}</span></div><div className="nexora-dm-pinned-list">{dmPins.map(pin => { const pinnedMessage = dmMessages.find(message => message.id === pin.message_id); if (!pinnedMessage) return null; const pinnedSender = pinnedMessage.sender_id === session.user.id ? 'You' : (allMembers.find(member => member.id === pinnedMessage.sender_id)?.display_name || 'Nexora member'); return <div className="nexora-dm-pinned-item" key={pin.id}><span><strong>{pinnedSender}</strong><small>{pinnedMessage.content.startsWith('GIF:') ? 'GIF' : pinnedMessage.content}</small></span><button type="button" onClick={() => toggleDmPin(pinnedMessage)} title="Unpin message">Unpin</button></div>})}</div></div>}
+             <div className="nexora-dm-messages">{dmMessages.map(message => { const sender = message.sender_id === session.user.id ? profile : allMembers.find(member => member.id === message.sender_id); const senderName = sender?.display_name || (message.sender_id === session.user.id ? 'You' : 'Nexora member'); const repliedMessage = message.reply_to_id ? dmMessages.find(item => item.id === message.reply_to_id) : null; const isMine = message.sender_id === session.user.id; const isPinned = dmPins.some(pin => pin.message_id === message.id); return <article className={`nexora-dm-message ${isMine ? 'mine' : ''} ${isPinned ? 'is-pinned' : ''}`} key={message.id}><Avatar name={senderName} url={sender?.avatar_url} className={isMine ? 'violet' : 'blue'}/><div className="nexora-dm-message-content"><div className="nexora-dm-message-meta"><strong>{senderName}</strong><time>{new Date(message.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}{message.edited_at ? ' · edited' : ''}</time><button type="button" className="nexora-dm-more" title="Message actions" aria-label="Message actions" onClick={() => setDmMenuMessageId(dmMenuMessageId === message.id ? '' : message.id)}>···</button></div>{repliedMessage && <div className="nexora-dm-reply-quote"><strong>Replying to {repliedMessage.sender_id === session.user.id ? 'yourself' : (allMembers.find(member => member.id === repliedMessage.sender_id)?.display_name || 'Nexora member')}</strong><span>{repliedMessage.content.startsWith('GIF:') ? 'GIF' : repliedMessage.content}</span></div>}{dmEditingId === message.id ? <div className="nexora-dm-edit-box"><input autoFocus value={dmEditDraft} maxLength={4000} onChange={event => setDmEditDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); saveDmMessageEdit(message) } if (event.key === 'Escape') { setDmEditingId(''); setDmEditDraft('') } }}/><button type="button" onClick={() => saveDmMessageEdit(message)} disabled={!dmEditDraft.trim()}>Save</button><button type="button" className="secondary" onClick={() => { setDmEditingId(''); setDmEditDraft('') }}>Cancel</button></div> : <div className="nexora-rendered-message">{renderMessageContent(message.content)}</div>}{renderReactions(message.id, 'dm')}{dmMenuMessageId === message.id && <div className="nexora-dm-action-menu"><button type="button" onClick={() => { setDmReplyTo(message); setDmMenuMessageId('') }}>Reply</button><button type="button" onClick={() => toggleDmPin(message)}>{isPinned ? 'Unpin message' : 'Pin message'}</button>{isMine && <button type="button" onClick={() => { setDmEditingId(message.id); setDmEditDraft(message.content.startsWith('GIF:') ? '' : message.content); setDmMenuMessageId('') }}>Edit message</button>}{isMine && <button type="button" className="danger" onClick={() => deleteDmMessage(message)}>Delete message</button>}</div>}</div></article>})}{!dmMessages.length && <div className="nexora-dm-empty">{activeDm.status === 'pending' ? 'No message has been sent yet.' : 'This is the beginning of your private conversation.'}</div>}</div>
+             {dmTypingUsers.length > 0 && <div className="nexora-typing-indicator">{dmTypingUsers.length === 1 ? `${dmTypingUsers[0].displayName} is typing…` : `${dmTypingUsers.slice(0, 2).map(user => user.displayName).join(', ')} are typing…`}</div>}
+            {activeDm.status === 'accepted' ? <div className="nexora-composer-wrap">{dmReplyTo && <div className="nexora-dm-replying-bar"><span>Replying to <strong>{dmReplyTo.sender_id === session.user.id ? 'yourself' : (allMembers.find(member => member.id === dmReplyTo.sender_id)?.display_name || 'Nexora member')}</strong><small>{dmReplyTo.content.startsWith('GIF:') ? 'GIF' : dmReplyTo.content}</small></span><button type="button" onClick={() => setDmReplyTo(null)} aria-label="Cancel reply">×</button></div>}<form className="nexora-dm-composer" onSubmit={sendDirectMessage}><input value={dmDraft} onChange={event => handleDmDraftChange(event.target.value)} placeholder="Write a private message…" maxLength={4000}/><EmojiGifTools kind="dm"/><button type="submit" disabled={!dmDraft.trim() || dmBusy}><Send size={17}/></button></form></div> : activeDm.requested_by === session.user.id ? <form className="nexora-dm-composer" onSubmit={sendDirectMessage}><input value={dmDraft} onChange={event => handleDmDraftChange(event.target.value)} placeholder={dmMessages.length ? 'Request sent — waiting for acceptance' : 'Write your message request…'} maxLength={4000} disabled={dmMessages.length > 0}/><button type="submit" disabled={!dmDraft.trim() || dmBusy || dmMessages.length > 0}><Send size={17}/></button></form> : null}
           </> : <div className="nexora-dm-empty"><MessageSquare size={34}/><h2>{dmTab === 'requests' ? 'Message requests' : 'Your private messages'}</h2><p>{dmTab === 'requests' ? 'Messages from people who are not your friends will appear here.' : 'Select a conversation or open a member profile to start chatting.'}</p><button onClick={() => setMainView('friends')}>Find people</button></div>}</div>
         </div>
       </> : <>
