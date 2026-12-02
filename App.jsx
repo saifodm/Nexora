@@ -1930,14 +1930,14 @@ export default function App() {
         uniqueMembers = applyPendingVoiceMembershipOverrides(joinedVoiceChannelId, uniqueMembers)
         // Keep the last known member visible briefly if Supabase emits an
         // incomplete Presence snapshot during a metadata update.
-        setVoiceMembers(previous => {
-          const incomingIds = new Set(uniqueMembers.map(member => member.user_id))
-          return [...uniqueMembers, ...previous.filter(member => !incomingIds.has(member.user_id))]
-        })
+        setVoiceMembers(previous => applyPendingVoiceMembershipOverrides(
+          joinedVoiceChannelId,
+          [...uniqueMembers, ...previous.filter(member => !uniqueMembers.some(incoming => incoming.user_id === member.user_id))]
+        ))
         setVoiceMembersByChannel(current => {
           const previous = current[joinedVoiceChannelId] || []
-          const incomingIds = new Set(uniqueMembers.map(member => member.user_id))
-          return { ...current, [joinedVoiceChannelId]: [...uniqueMembers, ...previous.filter(member => !incomingIds.has(member.user_id))] }
+          const merged = [...uniqueMembers, ...previous.filter(member => !uniqueMembers.some(incoming => incoming.user_id === member.user_id))]
+          return { ...current, [joinedVoiceChannelId]: applyPendingVoiceMembershipOverrides(joinedVoiceChannelId, merged) }
         })
 
         // Presence sync can briefly omit a member while metadata is being re-tracked.
