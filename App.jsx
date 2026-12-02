@@ -3124,8 +3124,8 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
                   <div className="nexora-dm-context-divider"/>
                   <button type="button" onClick={() => { setDmReplyTo(message); setDmMenuMessageId('') }}><MessageSquare size={15}/> Reply</button>
                   {isMine && <button type="button" onClick={() => { setDmEditingId(message.id); setDmEditDraft(message.content.startsWith('GIF:') ? '' : message.content); setDmMenuMessageId('') }}><Pencil size={15}/> Edit Message</button>}
-                  <button type="button" onClick={() => toggleDmPin(message)}><span className="nexora-dm-context-icon">📌</span>{isPinned ? 'Unpin Message' : 'Pin Message'}</button>
-                  <button type="button" onClick={() => { navigator.clipboard?.writeText(message.content).then(() => setNotice('Message copied to clipboard')).catch(() => setNotice('Could not copy message')) ; setDmMenuMessageId('') }}><Copy size={15}/> Copy Text</button>
+                  <button type="button" onClick={() => { toggleDmPin(message); setDmMenuMessageId('') }}><span className="nexora-dm-context-icon">📌</span>{isPinned ? 'Unpin Message' : 'Pin Message'}</button>
+                  <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(message.content); setNotice('Message copied to clipboard') } catch { setNotice('Could not copy message') } setDmMenuMessageId('') }}><Copy size={15}/> Copy Text</button>
                   <div className="nexora-dm-context-divider"/>
                   {isMine && <button type="button" className="danger" onClick={() => { setDmMenuMessageId(''); deleteDmMessage(message) }}><X size={15}/> Delete Message</button>}
                 </div>}</div></article>})}{!dmMessages.length && <div className="nexora-dm-empty">{activeDm.status === 'pending' ? 'No message has been sent yet.' : 'This is the beginning of your private conversation.'}</div>}</div>
