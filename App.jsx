@@ -341,6 +341,13 @@ export default function App() {
   const [userRole, setUserRole] = useState(null)
   const [roleLoading, setRoleLoading] = useState(false)
   const [adminTab, setAdminTab] = useState('overview')
+  const [adminCommunities, setAdminCommunities] = useState([])
+  const [adminCommunitiesLoading, setAdminCommunitiesLoading] = useState(false)
+  const [adminCommunitySearch, setAdminCommunitySearch] = useState('')
+  const [selectedAdminCommunityId, setSelectedAdminCommunityId] = useState('')
+  const [adminCommunityData, setAdminCommunityData] = useState({ channels: [], members: [], roles: [], assignments: [], messages: [], auditLogs: [], bans: [], profiles: new Map() })
+  const [adminCommunityLoading, setAdminCommunityLoading] = useState(false)
+  const [adminCommunityTab, setAdminCommunityTab] = useState('overview')
   const [adminRoles, setAdminRoles] = useState([])
   const [roleSearch, setRoleSearch] = useState('')
   const [roleSavingId, setRoleSavingId] = useState('')
@@ -2533,8 +2540,58 @@ export default function App() {
     return () => { cancelled = true }
   }, [session, mainView, userRole])
 
+  async function loadAdminCommunities() {
+    if (!session || !['owner', 'admin', 'moderator'].includes(userRole)) return
+    setAdminCommunitiesLoading(true)
+    const { data, error } = await supabase.from('communities').select('id, name, description, icon_url, owner_id, created_at, updated_at').order('created_at', { ascending: false })
+    if (error) { setNotice(`Could not load communities: ${error.message}`); setAdminCommunities([]) }
+    else {
+      const rows = data || []
+      setAdminCommunities(rows)
+      setSelectedAdminCommunityId(current => rows.some(item => item.id === current) ? current : (rows[0]?.id || ''))
+    }
+    setAdminCommunitiesLoading(false)
+  }
+
+  async function loadAdminCommunityDetails(communityId) {
+    if (!communityId || !['owner', 'admin', 'moderator'].includes(userRole)) return
+    setAdminCommunityLoading(true)
+    try {
+      const [c, m, r, a, l, b] = await Promise.all([
+        supabase.from('channels').select('id,name,type,created_at,user_limit,bitrate').eq('community_id', communityId).order('created_at'),
+        supabase.from('community_members').select('user_id,joined_at').eq('community_id', communityId).order('joined_at'),
+        supabase.from('community_roles').select('id,name,color,position,permissions,created_at').eq('community_id', communityId).order('position', { ascending: false }),
+        supabase.from('community_member_roles').select('user_id,role_id,assigned_by,assigned_at').eq('community_id', communityId),
+        supabase.from('community_audit_logs').select('id,actor_id,target_user_id,action,target_type,target_id,details,created_at').eq('community_id', communityId).order('created_at', { ascending: false }).limit(100),
+        supabase.from('community_bans').select('user_id,banned_by,reason,created_at').eq('community_id', communityId).order('created_at', { ascending: false }).limit(100)
+      ])
+      const err = c.error || m.error || r.error || a.error || l.error || b.error
+      if (err) throw err
+      const channels = c.data || [], members = m.data || []
+      const ownerId = adminCommunities.find(x => x.id === communityId)?.owner_id
+      const msgs = channels.length ? await supabase.from('messages').select('id,channel_id,user_id,content,created_at,profiles(display_name,avatar_url,user_tag)').in('channel_id', channels.map(x => x.id)).order('created_at', { ascending: false }).limit(200) : { data: [], error: null }
+      if (msgs.error) throw msgs.error
+      const ids = [...new Set([...(ownerId ? [ownerId] : []), ...members.map(x => x.user_id), ...(msgs.data || []).map(x => x.user_id), ...(l.data || []).flatMap(x => [x.actor_id,x.target_user_id]).filter(Boolean), ...(b.data || []).flatMap(x => [x.user_id,x.banned_by]).filter(Boolean)])]
+      const p = ids.length ? await supabase.from('profiles').select('id,display_name,avatar_url,user_tag').in('id', ids) : { data: [], error: null }
+      if (p.error) throw p.error
+      const profiles = new Map((p.data || []).map(x => [x.id,x]))
+      setAdminCommunityData({ channels, members: members.map(x => ({ ...x, profile: profiles.get(x.user_id) || null })), roles: r.data || [], assignments: a.data || [], messages: msgs.data || [], auditLogs: l.data || [], bans: b.data || [], profiles })
+    } catch (error) {
+      setNotice(`Could not load community details: ${error.message || 'Unknown error'}`)
+      setAdminCommunityData({ channels: [], members: [], roles: [], assignments: [], messages: [], auditLogs: [], bans: [], profiles: new Map() })
+    } finally { setAdminCommunityLoading(false) }
+  }
+
+  useEffect(() => {
+    if (mainView === 'admin' && adminTab === 'communities' && ['owner','admin','moderator'].includes(userRole)) loadAdminCommunities()
+  }, [session, mainView, adminTab, userRole])
+
+  useEffect(() => {
+    if (mainView === 'admin' && adminTab === 'communities' && selectedAdminCommunityId && ['owner','admin','moderator'].includes(userRole)) loadAdminCommunityDetails(selectedAdminCommunityId)
+  }, [session, mainView, adminTab, selectedAdminCommunityId, userRole])
+
   async function loadGlobalModeration() {
-    if (!session || !['owner', 'admin'].includes(userRole)) return
+    if (!session || !['owner', 'admin', 'moderator'].includes(userRole)) return
     setModerationLoading(true)
     const [warningsResult, bansResult, auditResult] = await Promise.all([
       supabase.from('nexora_global_warnings')
@@ -2558,7 +2615,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (mainView !== 'admin' || !['moderation', 'audit'].includes(adminTab) || !['owner', 'admin'].includes(userRole)) return
+    if (mainView !== 'admin' || !['moderation', 'audit'].includes(adminTab) || !['owner', 'admin', 'moderator'].includes(userRole)) return
     loadGlobalModeration()
   }, [session, mainView, adminTab, userRole])
 
@@ -2973,12 +3030,13 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
             <aside className="nexora-admin-nav">
               <span className="nexora-admin-nav-label">MANAGEMENT</span>
               <button className={adminTab === 'overview' ? 'active' : ''} onClick={() => setAdminTab('overview')}><Activity size={17}/> Overview</button>
+              <button className={adminTab === 'communities' ? 'active' : ''} onClick={() => setAdminTab('communities')}><MessageCircle size={17}/> Communities</button>
               <button className={adminTab === 'members' ? 'active' : ''} onClick={() => setAdminTab('members')}><Users size={17}/> Members</button>
               <div className="nexora-admin-nav-divider"/>
               <span className="nexora-admin-nav-label">ADMIN TOOLS</span>
               <button className="nexora-admin-nav-disabled" type="button" disabled><ShieldCheck size={17}/> Roles &amp; Permissions <small>Coming soon</small></button>
-              <button className={adminTab === 'moderation' ? 'active' : ''} onClick={() => setAdminTab('moderation')}><Gavel size={17}/> Moderation {userRole === 'moderator' && <small>Admin only</small>}</button>
-              <button className={adminTab === 'audit' ? 'active' : ''} onClick={() => setAdminTab('audit')}><ClipboardList size={17}/> Audit Logs {userRole === 'moderator' && <small>Admin only</small>}</button>
+              <button className={adminTab === 'moderation' ? 'active' : ''} onClick={() => setAdminTab('moderation')}><Gavel size={17}/> Moderation</button>
+              <button className={adminTab === 'audit' ? 'active' : ''} onClick={() => setAdminTab('audit')}><ClipboardList size={17}/> Audit Logs</button>
               <div className="nexora-admin-nav-footer">
                 <span>YOUR ACCESS LEVEL</span>
                 <strong><ShieldCheck size={16}/> {userRole ? userRole.toUpperCase() : roleLoading ? 'CHECKING…' : 'MEMBER'}</strong>
@@ -3016,7 +3074,35 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
                   </section>
                 </div>
                 <section className="nexora-admin-permission-banner"><div><ShieldCheck size={22}/></div><span><strong>Your administrator access</strong><small>{userRole === 'owner' ? 'You have full ownership of Nexora administration.' : userRole === 'admin' ? 'You have access to platform administration tools.' : 'You have moderator access to platform administration.'}</small></span><b>{userRole?.toUpperCase()}</b></section>
-              </> : adminTab === 'members' ? <section className="nexora-admin-members">
+              </> : adminTab === 'communities' ? <section className="nexora-admin-communities-page">
+                <div className="nexora-admin-section-heading"><div><span>PLATFORM DIRECTORY</span><h2>All Communities</h2><p>Inspect community settings, channels, members, roles, messages and moderation history.</p></div><button className="nexora-admin-refresh" onClick={loadAdminCommunities} disabled={adminCommunitiesLoading}><RefreshCw size={15}/> Refresh</button></div>
+                <div className="nexora-admin-community-browser">
+                  <aside className="nexora-admin-community-picker"><div className="nexora-admin-community-picker-head"><strong>Communities</strong><span>{adminCommunities.length}</span></div><input value={adminCommunitySearch} onChange={e => setAdminCommunitySearch(e.target.value)} placeholder="Search communities…"/><div className="nexora-admin-community-picker-list">
+                    {adminCommunities.filter(x => `${x.name || ''} ${x.description || ''}`.toLowerCase().includes(adminCommunitySearch.toLowerCase())).map(x => <button type="button" key={x.id} className={selectedAdminCommunityId === x.id ? 'active' : ''} onClick={() => {setSelectedAdminCommunityId(x.id);setAdminCommunityTab('overview')}}><span className="nexora-admin-community-icon">{x.icon_url ? <img src={x.icon_url} alt=""/> : <MessageCircle size={17}/>}</span><span><strong>{x.name}</strong><small>{x.description || 'No description'}</small></span></button>)}
+                    {!adminCommunitiesLoading && !adminCommunities.length && <p className="nexora-admin-community-empty">No communities found.</p>}
+                  </div></aside>
+                  <div className="nexora-admin-community-detail">
+                    {!selectedAdminCommunityId ? <div className="nexora-admin-community-empty large">Select a community to inspect it.</div> : (() => {
+                      const community = adminCommunities.find(x => x.id === selectedAdminCommunityId)
+                      const person = id => adminCommunityData.profiles?.get(id)
+                      const channelName = id => adminCommunityData.channels.find(x => x.id === id)?.name || 'Unknown channel'
+                      return <>
+                        <div className="nexora-admin-community-heading"><div className="nexora-admin-community-heading-icon">{community?.icon_url ? <img src={community.icon_url} alt=""/> : <MessageCircle size={24}/>}</div><div><span>COMMUNITY INSPECTION</span><h3>{community?.name}</h3><p>{community?.description || 'No description provided.'}</p></div><span className="nexora-admin-readonly-pill"><Eye size={13}/> READ ONLY</span></div>
+                        <div className="nexora-admin-community-tabs">{['overview','channels','members','roles','messages','moderation'].map(t => <button type="button" key={t} className={adminCommunityTab===t?'active':''} onClick={()=>setAdminCommunityTab(t)}>{t[0].toUpperCase()+t.slice(1)}</button>)}</div>
+                        {adminCommunityLoading ? <div className="nexora-admin-community-empty large"><LoaderCircle className="spin"/> Loading…</div> : adminCommunityTab==='overview' ? <>
+                          <div className="nexora-admin-community-stats"><article><strong>{adminCommunityData.members.length}</strong><span>Members</span></article><article><strong>{adminCommunityData.channels.length}</strong><span>Channels</span></article><article><strong>{adminCommunityData.roles.length}</strong><span>Roles</span></article><article><strong>{adminCommunityData.messages.length}</strong><span>Recent messages</span></article></div>
+                          <div className="nexora-admin-community-info-grid"><article><span>OWNER</span><strong>{person(community?.owner_id)?.display_name || 'Unknown owner'}</strong><small>{community?.owner_id || ''}</small></article><article><span>CREATED</span><strong>{community?.created_at ? new Date(community.created_at).toLocaleString() : 'Unknown'}</strong></article><article><span>UPDATED</span><strong>{community?.updated_at ? new Date(community.updated_at).toLocaleString() : 'Not available'}</strong></article></div>
+                          <div className="nexora-admin-community-note"><ShieldCheck size={17}/> Read-only inspection. Private direct messages are excluded.</div>
+                        </> : adminCommunityTab==='channels' ? <div className="nexora-admin-community-record-list">{adminCommunityData.channels.map(x=><article key={x.id}><span className="nexora-admin-community-record-icon">{x.type==='voice'?<Headphones size={16}/>:<Hash size={16}/>}</span><div><strong>{x.name}</strong><small>{x.type || 'text'} · {new Date(x.created_at).toLocaleString()}</small></div></article>)}{!adminCommunityData.channels.length&&<p className="nexora-admin-community-empty">No channels.</p>}</div>
+                        : adminCommunityTab==='members' ? <div className="nexora-admin-community-record-list">{adminCommunityData.members.map(x=><article key={x.user_id}><Avatar name={x.profile?.display_name || 'Nexora user'} url={x.profile?.avatar_url}/><div><strong>{x.profile?.display_name || 'Nexora user'}</strong><small>{x.profile?.user_tag ? '#'+x.profile.user_tag : x.user_id} · Joined {new Date(x.joined_at).toLocaleDateString()}</small></div><span>{adminCommunityData.assignments.filter(a=>a.user_id===x.user_id).length} roles</span></article>)}</div>
+                        : adminCommunityTab==='roles' ? <div className="nexora-admin-community-record-list">{adminCommunityData.roles.map(x=><article key={x.id}><i className="nexora-admin-community-role-dot" style={{background:x.color || '#888'}}/><div><strong>{x.name}</strong><small>Position {x.position} · {adminCommunityData.assignments.filter(a=>a.role_id===x.id).length} assigned</small><small>Permissions: {Object.keys(x.permissions || {}).filter(k=>x.permissions[k]).join(', ') || 'None listed'}</small></div></article>)}</div>
+                        : adminCommunityTab==='messages' ? <div className="nexora-admin-community-messages"><div className="nexora-admin-community-message-note">Latest {adminCommunityData.messages.length} messages (maximum 200).</div>{adminCommunityData.messages.map(x=><article key={x.id}><div><strong>{x.profiles?.display_name || person(x.user_id)?.display_name || 'Nexora user'}</strong><small>#{channelName(x.channel_id)} · {new Date(x.created_at).toLocaleString()}</small></div><p>{x.content}</p></article>)}</div>
+                        : <div className="nexora-admin-community-moderation"><section><h4>Community bans ({adminCommunityData.bans.length})</h4>{adminCommunityData.bans.map((x,i)=><article key={x.user_id+i}><strong>{person(x.user_id)?.display_name || 'Unknown member'}</strong><p>{x.reason || 'No reason provided'}</p><small>Banned by {person(x.banned_by)?.display_name || 'Unknown staff'} · {new Date(x.created_at).toLocaleString()}</small></article>)}</section><section><h4>Audit history ({adminCommunityData.auditLogs.length})</h4>{adminCommunityData.auditLogs.map(x=>{const details=x.details||{};const record=details.new||details.old||{};const action=String(x.action||'');const roleEvent=action.startsWith('community_member_roles.');const role=adminCommunityData.roles.find(r=>r.id===(record.role_id||details.role_id||x.target_id));const roleName=details.role_name||details.target_name||role?.name||'a role';const targetId=record.user_id||x.target_user_id;const targetPerson=person(targetId);const labels={'community_member_roles.insert':'Role assigned','community_member_roles.delete':'Role removed','community_members.insert':'Member joined','community_members.delete':'Member removed','community_bans.insert':'Member banned','community_bans.delete':'Member unbanned','channels.insert':'Channel created','channels.update':'Channel updated','channels.delete':'Channel deleted','community_roles.insert':'Role created','community_roles.update':'Role updated','community_roles.delete':'Role deleted','communities.update':'Community settings updated','communities.delete':'Community deleted','communities.insert':'Community created'};const title=labels[action]||action.replaceAll('_',' ').replace('.',' · ');const target=roleEvent?roleName+' · '+(targetPerson?.display_name||'Member'):action.startsWith('channels.')?(record.name||details.target_name||'Channel'):targetPerson?.display_name||details.target_name||record.name||x.target_type||'Community activity';return <article key={x.id}><strong>{title}</strong><p>{roleEvent?<><span>{action.endsWith('.insert')?'Assigned':'Removed'} </span><b>{roleName}</b><span> {action.endsWith('.insert')?'to':'from'} </span><b>{targetPerson?.display_name||'a member'}</b></>:target}</p><small>{person(x.actor_id)?.display_name||'System'} · {new Date(x.created_at).toLocaleString()}</small></article>})}</section></div>}
+                      </>
+                    })()}
+                  </div>
+                </div>
+              </section> : adminTab === 'members' ? <section className="nexora-admin-members">
                 <div className="nexora-admin-section-heading"><div><span>MANAGEMENT</span><h2>Members</h2><p>View Nexora accounts and manage platform roles.</p></div></div>
                 <div className="nexora-admin-members-top"><div><strong>All members</strong><small>{allMembers.length} registered profiles</small></div><input value={roleSearch} onChange={event => setRoleSearch(event.target.value)} placeholder="Search members…" /></div>
                 {userRole === 'owner' && <p className="nexora-admin-owner-note">As Owner, you can assign Admin, Moderator or Member. Your Owner role is protected.</p>}
@@ -3035,8 +3121,8 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
                 </div>
               </section> : adminTab === 'moderation' ? <section className="nexora-admin-moderation-page">
                 <div className="nexora-admin-section-heading"><div><span>PLATFORM SAFETY</span><h2>Global Moderation</h2><p>Issue and review platform-wide warnings and bans.</p></div><button className="nexora-admin-refresh" onClick={loadGlobalModeration} disabled={moderationLoading}><RefreshCw size={15}/> {moderationLoading ? 'Refreshing…' : 'Refresh'}</button></div>
-                {!['owner', 'admin'].includes(userRole) ? <div className="nexora-admin-access-card"><ShieldCheck size={24}/><strong>Administrator access required</strong><p>Global moderation is available to the Owner and Admin roles only.</p></div> : <>
-                  <div className="nexora-admin-moderation-form">
+                {!['owner', 'admin', 'moderator'].includes(userRole) ? <div className="nexora-admin-access-card"><ShieldCheck size={24}/><strong>Staff access required</strong><p>Global moderation history is available to platform staff.</p></div> : <>
+                  {['owner', 'admin'].includes(userRole) && <div className="nexora-admin-moderation-form">
                     <div className="nexora-admin-card-heading"><div><Gavel size={18}/><strong>New moderation action</strong></div><span>GLOBAL</span></div>
                     <div className="nexora-admin-mod-form-grid">
                       <label>MEMBER<NexoraSelect className="nexora-admin-mod-select" ariaLabel="Select member" value={moderationTargetId} onChange={setModerationTargetId} options={[{value:'',label:'Choose a member'}, ...allMembers.filter(member => member.id !== session.user.id && adminRoles.find(item => item.user_id === member.id)?.role !== 'owner' && (userRole === 'owner' || !['admin','moderator'].includes(adminRoles.find(item => item.user_id === member.id)?.role))).map(member => ({value:member.id,label:`${member.display_name || 'Nexora user'}${member.user_tag ? ` #${member.user_tag}` : ''}`}))]}/></label>
@@ -3044,7 +3130,7 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
                     </div>
                     <label className="nexora-admin-mod-reason">REASON<textarea value={globalModerationReason} onChange={event => setGlobalModerationReason(event.target.value)} maxLength={1000} rows={3} placeholder="Explain why this action is being issued…"/></label>
                     <div className="nexora-admin-mod-footer"><small>{globalModerationReason.length}/1000 characters · Actions are recorded in the global audit log.</small><div><button className="nexora-admin-mod-warning" onClick={() => submitGlobalModeration('issue_warning')} disabled={globalModerationBusy || !moderationTargetId || !globalModerationReason.trim()}><AlertCircle size={15}/> Issue warning</button><button className="nexora-admin-mod-ban" onClick={() => submitGlobalModeration('issue_ban')} disabled={globalModerationBusy || !moderationTargetId || !globalModerationReason.trim()}><Gavel size={15}/> Issue ban</button></div></div>
-                  </div>
+                  </div>}
                   <div className="nexora-admin-mod-list-card">
                     <div className="nexora-admin-mod-list-heading"><div><strong>Moderation history</strong><small>Latest 100 records of each type</small></div><div className="nexora-admin-mod-tabs"><button className={moderationListTab === 'warnings' ? 'active' : ''} onClick={() => setModerationListTab('warnings')}>Warnings ({globalWarnings.length})</button><button className={moderationListTab === 'bans' ? 'active' : ''} onClick={() => setModerationListTab('bans')}>Bans ({globalBans.length})</button></div></div>
                     {moderationLoading ? <div className="nexora-admin-mod-empty">Loading moderation records…</div> : (moderationListTab === 'warnings' ? globalWarnings : globalBans).length === 0 ? <div className="nexora-admin-mod-empty">No {moderationListTab} have been recorded.</div> : <div className="nexora-admin-mod-records">{(moderationListTab === 'warnings' ? globalWarnings : globalBans).map(record => {
@@ -3054,13 +3140,13 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
                       const isExpired = record.expires_at && new Date(record.expires_at).getTime() <= Date.now()
                       const isRevoked = Boolean(record.revoked_at)
                       const isActive = !isRevoked && !isExpired
-                      return <article className="nexora-admin-mod-record" key={record.id}><div className="nexora-admin-mod-record-main"><div><strong>{target?.display_name || 'Unknown member'}</strong><small>Issued by {actor?.display_name || 'Nexora staff'} · {new Date(record.created_at).toLocaleString()}</small></div><span className={`nexora-admin-mod-status ${isActive ? 'active' : isRevoked ? 'revoked' : 'expired'}`}>{isActive ? 'Active' : isRevoked ? 'Revoked' : 'Expired'}</span></div><p>{record.reason}</p><small className="nexora-admin-mod-expiry">{record.expires_at ? `Expires ${new Date(record.expires_at).toLocaleString()}` : 'No expiry date'}</small>{isActive && <button className="nexora-admin-mod-revoke" onClick={() => revokeGlobalModeration(moderationListTab === 'warnings' ? 'revoke_warning' : 'revoke_ban', record.id)} disabled={globalModerationBusy}>Revoke {moderationListTab === 'warnings' ? 'warning' : 'ban'}</button>}</article>
+                      return <article className="nexora-admin-mod-record" key={record.id}><div className="nexora-admin-mod-record-main"><div><strong>{target?.display_name || 'Unknown member'}</strong><small>Issued by {actor?.display_name || 'Nexora staff'} · {new Date(record.created_at).toLocaleString()}</small></div><span className={`nexora-admin-mod-status ${isActive ? 'active' : isRevoked ? 'revoked' : 'expired'}`}>{isActive ? 'Active' : isRevoked ? 'Revoked' : 'Expired'}</span></div><p>{record.reason}</p><small className="nexora-admin-mod-expiry">{record.expires_at ? `Expires ${new Date(record.expires_at).toLocaleString()}` : 'No expiry date'}</small>{isActive && ['owner', 'admin'].includes(userRole) && <button className="nexora-admin-mod-revoke" onClick={() => revokeGlobalModeration(moderationListTab === 'warnings' ? 'revoke_warning' : 'revoke_ban', record.id)} disabled={globalModerationBusy}>Revoke {moderationListTab === 'warnings' ? 'warning' : 'ban'}</button>}</article>
                     })}</div>}
                   </div>
                 </>}
               </section> : <section className="nexora-admin-audit-page">
                 <div className="nexora-admin-section-heading"><div><span>TRANSPARENCY</span><h2>Global Audit Logs</h2><p>Review recent platform-wide moderation events.</p></div><button className="nexora-admin-refresh" onClick={loadGlobalModeration} disabled={moderationLoading}><RefreshCw size={15}/> {moderationLoading ? 'Refreshing…' : 'Refresh'}</button></div>
-                {!['owner', 'admin'].includes(userRole) ? <div className="nexora-admin-access-card"><ShieldCheck size={24}/><strong>Administrator access required</strong><p>Global audit logs are visible to the Owner and Admin roles only.</p></div> : <div className="nexora-admin-audit-card">{moderationLoading ? <div className="nexora-admin-mod-empty">Loading audit events…</div> : globalAuditLogs.length === 0 ? <div className="nexora-admin-mod-empty">No global audit events yet.</div> : <div className="nexora-admin-audit-list">{globalAuditLogs.map(entry => {
+                {!['owner', 'admin', 'moderator'].includes(userRole) ? <div className="nexora-admin-access-card"><ShieldCheck size={24}/><strong>Staff access required</strong><p>Global audit logs are available to platform staff.</p></div> : <div className="nexora-admin-audit-card">{moderationLoading ? <div className="nexora-admin-mod-empty">Loading audit events…</div> : globalAuditLogs.length === 0 ? <div className="nexora-admin-mod-empty">No global audit events yet.</div> : <div className="nexora-admin-audit-list">{globalAuditLogs.map(entry => {
                   const actor = allMembers.find(member => member.id === entry.actor_id)
                   const target = allMembers.find(member => member.id === entry.target_user_id)
                   return <article className="nexora-admin-audit-row" key={entry.id}><div className="nexora-admin-audit-icon"><ClipboardList size={16}/></div><div className="nexora-admin-audit-content"><strong>{String(entry.action || 'Moderation event').replaceAll('_', ' ')}</strong><p>{entry.reason || 'No reason provided'}</p><small>{actor?.display_name || 'System'}{target ? ` → ${target.display_name || 'Nexora user'}` : ''} · {new Date(entry.created_at).toLocaleString()}</small></div></article>
