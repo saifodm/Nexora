@@ -1686,21 +1686,22 @@ export default function App() {
     if (!audioContext || audioContext.state !== 'running') return
     try {
       const now = audioContext.currentTime
+      // A soft three-note rising chime for joining and a falling chime for leaving.
       const notes = action === 'joined'
-        ? [{ frequency: 660, start: 0 }, { frequency: 880, start: 0.11 }]
-        : [{ frequency: 660, start: 0 }, { frequency: 440, start: 0.11 }]
+        ? [{ frequency: 587.33, start: 0 }, { frequency: 739.99, start: 0.085 }, { frequency: 880, start: 0.17 }]
+        : [{ frequency: 880, start: 0 }, { frequency: 739.99, start: 0.085 }, { frequency: 587.33, start: 0.17 }]
       notes.forEach(({ frequency, start }) => {
         const oscillator = audioContext.createOscillator()
         const gain = audioContext.createGain()
         oscillator.type = 'sine'
         oscillator.frequency.setValueAtTime(frequency, now + start)
         gain.gain.setValueAtTime(0.0001, now + start)
-        gain.gain.exponentialRampToValueAtTime(0.055, now + start + 0.018)
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + 0.16)
+        gain.gain.exponentialRampToValueAtTime(0.04, now + start + 0.014)
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + 0.13)
         oscillator.connect(gain)
         gain.connect(audioContext.destination)
         oscillator.start(now + start)
-        oscillator.stop(now + start + 0.17)
+        oscillator.stop(now + start + 0.14)
       })
     } catch {
       // Notification audio is optional and must never affect voice connectivity.
