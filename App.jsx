@@ -281,6 +281,7 @@ export default function App() {
   const voicePeerRemovalTimersRef = useRef(new Map())
   const voiceStatusOverridesRef = useRef(new Map())
   const voiceMembershipOverridesRef = useRef(new Map())
+  const voiceNotificationAudioContextRef = useRef(null)
   const voiceJoinAttemptRef = useRef(0)
   const voiceJoinInProgressRef = useRef(false)
   const [voiceAudioSettings, setVoiceAudioSettings] = useState(() => {
@@ -1657,10 +1658,61 @@ export default function App() {
     return Array.from(next.values())
   }
 
+  function getVoiceNotificationAudioContext() {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext
+      if (!AudioContextClass) return null
+      if (!voiceNotificationAudioContextRef.current) {
+        voiceNotificationAudioContextRef.current = new AudioContextClass()
+      }
+      return voiceNotificationAudioContextRef.current
+    } catch {
+      return null
+    }
+  }
+
+  function playVoiceMembershipSound(action) {
+    if (action !== 'joined' && action !== 'left') return
+    const audioContext = voiceNotificationAudioContextRef.current
+    if (!audioContext || audioContext.state !== 'running') return
+    try {
+      const now = audioContext.currentTime
+      const notes = action === 'joined'
+        ? [{ frequency: 660, start: 0 }, { frequency: 880, start: 0.11 }]
+        : [{ frequency: 660, start: 0 }, { frequency: 440, start: 0.11 }]
+      notes.forEach(({ frequency, start }) => {
+        const oscillator = audioContext.createOscillator()
+        const gain = audioContext.createGain()
+        oscillator.type = 'sine'
+        oscillator.frequency.setValueAtTime(frequency, now + start)
+        gain.gain.setValueAtTime(0.0001, now + start)
+        gain.gain.exponentialRampToValueAtTime(0.055, now + start + 0.018)
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + 0.16)
+        oscillator.connect(gain)
+        gain.connect(audioContext.destination)
+        oscillator.start(now + start)
+        oscillator.stop(now + start + 0.17)
+      })
+    } catch {
+      // Notification audio is optional and must never affect voice connectivity.
+    }
+  }
+
+  function prepareVoiceNotificationAudio(action) {
+    const audioContext = getVoiceNotificationAudioContext()
+    if (!audioContext) return
+    if (audioContext.state === 'suspended') {
+      audioContext.resume().then(() => playVoiceMembershipSound(action)).catch(() => {})
+    } else {
+      playVoiceMembershipSound(action)
+    }
+  }
+
   function applyVoiceMembershipEvent(payload, roomId = joinedVoiceChannelId) {
     if (!roomId || !payload?.action) return
     const userId = payload.user_id || payload.member?.user_id
     if (!userId) return
+    if (userId !== session?.user?.id) playVoiceMembershipSound(payload.action)
     voiceMembershipOverridesRef.current.set(`${roomId}:${userId}`, {
       action: payload.action,
       userId,
@@ -2050,6 +2102,9 @@ export default function App() {
     if (!channel || channel.type !== 'voice' || !session?.user?.id) return
     if (joinedVoiceChannelId === channel.id || voiceJoinInProgressRef.current) return
 
+    // Unlock notification audio from the user's room-join click.
+    prepareVoiceNotificationAudio('joined')
+
     // Prevent rapid room clicks from starting overlapping microphone requests.
     voiceJoinInProgressRef.current = true
     const joinAttempt = ++voiceJoinAttemptRef.current
@@ -2109,6 +2164,7 @@ export default function App() {
 
   function leaveVoiceRoom() {
     // Invalidate any microphone permission request that is still in flight.
+    playVoiceMembershipSound('left')
     voiceJoinAttemptRef.current += 1
     voiceJoinInProgressRef.current = false
     stopMicrophoneTest()
