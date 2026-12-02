@@ -2016,15 +2016,29 @@ export default function App() {
     return () => {
       cancelled = true
       const leavingUserId = session?.user?.id
-      if (leavingUserId) {
-        voiceChannel.send({ type: 'broadcast', event: 'voice-member', payload: { action: 'left', user_id: leavingUserId } }).catch(() => {})
-      }
-      voiceChannel.untrack().catch(() => {})
-      if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
       voicePeerRemovalTimersRef.current.forEach(clearTimeout)
       voicePeerRemovalTimersRef.current.clear()
       closeAllVoicePeers()
-      supabase.removeChannel(voiceChannel)
+
+      // Keep the channel alive until the explicit leave broadcast is acknowledged.
+      // Removing it immediately after send() can race the outgoing packet and leave
+      // remote clients waiting for the slower Presence timeout/sync.
+      void (async () => {
+        if (leavingUserId) {
+          try {
+            await voiceChannel.send({
+              type: 'broadcast',
+              event: 'voice-member',
+              payload: { action: 'left', user_id: leavingUserId }
+            })
+          } catch (error) {
+            console.warn('Voice leave broadcast failed; Presence will reconcile:', error)
+          }
+        }
+        try { await voiceChannel.untrack() } catch {}
+        if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
+        await supabase.removeChannel(voiceChannel)
+      })()
     }
   }, [joinedVoiceChannelId, session?.user?.id, session?.user?.email, profile?.display_name, profile?.avatar_url, channels])
 
