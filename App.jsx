@@ -316,6 +316,11 @@ export default function App() {
     return () => URL.revokeObjectURL(bannerDraftUrl)
   }, [bannerDraftUrl])
   const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!notice) return
+    const timeoutId = setTimeout(() => setNotice(''), 5000)
+    return () => clearTimeout(timeoutId)
+  }, [notice])
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
