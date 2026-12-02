@@ -272,6 +272,7 @@ export default function App() {
   const voiceDeafenedRef = useRef(false)
   const [voiceIsSpeaking, setVoiceIsSpeaking] = useState(false)
   const [voiceLocalStream, setVoiceLocalStream] = useState(null)
+  const voiceLocalStreamRef = useRef(null)
   const [remoteVoiceStreams, setRemoteVoiceStreams] = useState({})
   const voicePeerConnectionsRef = useRef(new Map())
   const voiceOfferStartedRef = useRef(new Set())
@@ -279,6 +280,7 @@ export default function App() {
   const voiceJoinedAtRef = useRef(null)
   const voicePeerRemovalTimersRef = useRef(new Map())
   const voiceStatusOverridesRef = useRef(new Map())
+  const voiceMembershipOverridesRef = useRef(new Map())
   const voiceJoinAttemptRef = useRef(0)
   const voiceJoinInProgressRef = useRef(false)
   const [voiceAudioSettings, setVoiceAudioSettings] = useState(() => {
@@ -1605,6 +1607,16 @@ export default function App() {
     if (micTestOwnedStreamRef.current) micTestOwnedStreamRef.current.getTracks().forEach(track => track.stop())
   }, [])
 
+  useEffect(() => {
+    voiceLocalStreamRef.current = voiceLocalStream
+    voicePeerConnectionsRef.current.forEach(connection => {
+      const audioTrack = voiceLocalStream?.getAudioTracks?.()[0] || null
+      const sender = connection.getSenders().find(item => item.track?.kind === 'audio')
+      if (sender) sender.replaceTrack(audioTrack).catch(() => {})
+      else if (audioTrack) connection.addTrack(audioTrack, voiceLocalStream)
+    })
+  }, [voiceLocalStream])
+
   function closeVoicePeer(peerId) {
     const connection = voicePeerConnectionsRef.current.get(peerId)
     if (connection) {
@@ -1628,6 +1640,44 @@ export default function App() {
     voicePeerConnectionsRef.current.clear()
     voiceOfferStartedRef.current.clear()
     setRemoteVoiceStreams({})
+  }
+
+  function applyPendingVoiceMembershipOverrides(roomId, members) {
+    const now = Date.now()
+    const next = new Map(members.map(member => [member.user_id, member]))
+    for (const [key, override] of voiceMembershipOverridesRef.current) {
+      if (!key.startsWith(`${roomId}:`)) continue
+      if (override.expiresAt <= now) {
+        voiceMembershipOverridesRef.current.delete(key)
+        continue
+      }
+      if (override.action === 'left') next.delete(override.userId)
+      else if (override.member) next.set(override.userId, override.member)
+    }
+    return Array.from(next.values())
+  }
+
+  function applyVoiceMembershipEvent(payload, roomId = joinedVoiceChannelId) {
+    if (!roomId || !payload?.action) return
+    const userId = payload.user_id || payload.member?.user_id
+    if (!userId) return
+    voiceMembershipOverridesRef.current.set(`${roomId}:${userId}`, {
+      action: payload.action,
+      userId,
+      member: payload.action === 'joined' ? payload.member : null,
+      expiresAt: Date.now() + 5000
+    })
+    setVoiceMembers(current => {
+      const filtered = current.filter(member => member.user_id !== userId)
+      return payload.action === 'joined' && payload.member ? [...filtered, payload.member] : filtered
+    })
+    setVoiceMembersByChannel(current => {
+      const filtered = (current[roomId] || []).filter(member => member.user_id !== userId)
+      return {
+        ...current,
+        [roomId]: payload.action === 'joined' && payload.member ? [...filtered, payload.member] : filtered
+      }
+    })
   }
 
   // Apply lightweight voice-status broadcasts without re-tracking Presence.
@@ -1674,8 +1724,9 @@ export default function App() {
       ]
     })
 
-    if (voiceLocalStream) {
-      voiceLocalStream.getAudioTracks().forEach(track => connection.addTrack(track, voiceLocalStream))
+    const localStream = voiceLocalStreamRef.current
+    if (localStream) {
+      localStream.getAudioTracks().forEach(track => connection.addTrack(track, localStream))
     }
 
     connection.pendingIceCandidates = []
@@ -1784,6 +1835,9 @@ export default function App() {
       observer.on('broadcast', { event: 'voice-status' }, ({ payload }) => {
         if (!cancelled) applyVoiceMemberStatus(payload, room.id)
       })
+      observer.on('broadcast', { event: 'voice-member' }, ({ payload }) => {
+        if (!cancelled) applyVoiceMembershipEvent(payload, room.id)
+      })
       observer.on('presence', { event: 'sync' }, () => {
         if (cancelled) return
         const state = observer.presenceState()
@@ -1800,7 +1854,8 @@ export default function App() {
             })
           }))
         )
-        const uniqueMembers = Array.from(new Map(members.map(member => [member.user_id, member])).values())
+        let uniqueMembers = Array.from(new Map(members.map(member => [member.user_id, member])).values())
+        uniqueMembers = applyPendingVoiceMembershipOverrides(room.id, uniqueMembers)
         setVoiceMembersByChannel(current => ({ ...current, [room.id]: uniqueMembers }))
       })
 
@@ -1852,6 +1907,9 @@ export default function App() {
       .on('broadcast', { event: 'voice-status' }, ({ payload }) => {
         if (!cancelled) applyVoiceMemberStatus(payload, joinedVoiceChannelId)
       })
+      .on('broadcast', { event: 'voice-member' }, ({ payload }) => {
+        if (!cancelled) applyVoiceMembershipEvent(payload, joinedVoiceChannelId)
+      })
       .on('presence', { event: 'sync' }, () => {
         if (cancelled) return
         const state = voiceChannel.presenceState()
@@ -1868,7 +1926,8 @@ export default function App() {
             })
           }))
         )
-        const uniqueMembers = Array.from(new Map(members.map(member => [member.user_id, member])).values())
+        let uniqueMembers = Array.from(new Map(members.map(member => [member.user_id, member])).values())
+        uniqueMembers = applyPendingVoiceMembershipOverrides(joinedVoiceChannelId, uniqueMembers)
         // Keep the last known member visible briefly if Supabase emits an
         // incomplete Presence snapshot during a metadata update.
         setVoiceMembers(previous => {
@@ -1933,6 +1992,18 @@ export default function App() {
           if (error && !cancelled) {
             setVoicePresenceStatus('error')
             setNotice(`Voice room presence failed: ${error.message}`)
+          } else if (!error && !cancelled) {
+            const member = {
+              user_id: session.user.id,
+              display_name: profile?.display_name || session.user.email?.split('@')[0] || 'Nexora member',
+              avatar_url: profile?.avatar_url || null,
+              joined_at: voiceJoinedAtRef.current,
+              mic_muted: voiceMicMutedRef.current,
+              deafened: voiceDeafenedRef.current,
+              is_speaking: false
+            }
+            applyVoiceMembershipEvent({ action: 'joined', member }, joinedVoiceChannelId)
+            voiceChannel.send({ type: 'broadcast', event: 'voice-member', payload: { action: 'joined', member } }).catch(() => {})
           }
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           setVoicePresenceStatus('error')
@@ -1944,6 +2015,10 @@ export default function App() {
 
     return () => {
       cancelled = true
+      const leavingUserId = session?.user?.id
+      if (leavingUserId) {
+        voiceChannel.send({ type: 'broadcast', event: 'voice-member', payload: { action: 'left', user_id: leavingUserId } }).catch(() => {})
+      }
       voiceChannel.untrack().catch(() => {})
       if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
       voicePeerRemovalTimersRef.current.forEach(clearTimeout)
@@ -1951,7 +2026,7 @@ export default function App() {
       closeAllVoicePeers()
       supabase.removeChannel(voiceChannel)
     }
-  }, [joinedVoiceChannelId, session?.user?.id, session?.user?.email, profile?.display_name, profile?.avatar_url, channels, voiceLocalStream])
+  }, [joinedVoiceChannelId, session?.user?.id, session?.user?.email, profile?.display_name, profile?.avatar_url, channels])
 
   // Publish small status packets immediately; Presence is reserved for room membership.
   // This avoids re-tracking the whole Presence payload on every mute/speaking change.
@@ -1984,13 +2059,14 @@ export default function App() {
     setVoiceDeafened(false)
     voiceJoinedAtRef.current = new Date().toISOString()
 
-    // Ask for microphone permission directly from the user's room-click action.
-    // Presence still connects if permission is denied or no microphone is available.
+    // Start capture directly in the click action, but do not make room entry wait for it.
+    const capturePromise = createConfiguredVoiceInput()
+    setJoinedVoiceChannelId(channel.id)
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('Microphone access is not available in this environment.')
       }
-      const capture = await createConfiguredVoiceInput()
+      const capture = await capturePromise
 
       // The user may have disconnected while the browser permission prompt was open.
       // Dispose of this late stream instead of silently reconnecting them.
@@ -2022,9 +2098,6 @@ export default function App() {
       }
     }
 
-    if (joinAttempt === voiceJoinAttemptRef.current) {
-      setJoinedVoiceChannelId(channel.id)
-    }
   }
 
   function openVoiceChannel(channel) {
