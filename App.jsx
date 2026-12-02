@@ -1636,9 +1636,18 @@ export default function App() {
   }
 
   function closeAllVoicePeers() {
-    voicePeerConnectionsRef.current.forEach(connection => connection.close())
+    // Detach callbacks before closing: close() can synchronously/asynchronously
+    // emit connectionstatechange, which otherwise re-enters closeVoicePeer()
+    // and schedules competing React state updates during disconnect cleanup.
+    const connections = Array.from(voicePeerConnectionsRef.current.values())
     voicePeerConnectionsRef.current.clear()
     voiceOfferStartedRef.current.clear()
+    connections.forEach(connection => {
+      connection.onicecandidate = null
+      connection.ontrack = null
+      connection.onconnectionstatechange = null
+      try { connection.close() } catch {}
+    })
     setRemoteVoiceStreams({})
   }
 
@@ -2135,6 +2144,10 @@ export default function App() {
     voicePeerRemovalTimersRef.current.forEach(clearTimeout)
     voicePeerRemovalTimersRef.current.clear()
     voiceJoinedAtRef.current = null
+    // Stop new signaling immediately while the Presence effect performs its
+    // acknowledged leave broadcast and removes its own channel instance.
+    voicePresenceChannelRef.current = null
+    voiceLocalStreamRef.current = null
     closeAllVoicePeers()
     setVoiceLocalStream(null)
     setJoinedVoiceChannelId(null)
