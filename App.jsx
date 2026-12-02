@@ -2145,6 +2145,11 @@ export default function App() {
     setVoiceMicMuted(false)
     setVoiceDeafened(false)
     setVoiceIsSpeaking(false)
+
+    // Disconnecting should return to the community's channel view.
+    // Keep the selected voice room highlighted, but never leave the main
+    // content dependent on the voice-room view after its connection is torn down.
+    setMainView('channels')
   }
 
   function toggleVoiceMic() {
