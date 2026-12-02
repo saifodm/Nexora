@@ -278,6 +278,7 @@ export default function App() {
   const voicePresenceChannelRef = useRef(null)
   const voiceJoinedAtRef = useRef(null)
   const voicePeerRemovalTimersRef = useRef(new Map())
+  const voiceStatusOverridesRef = useRef(new Map())
   const [voiceAudioSettings, setVoiceAudioSettings] = useState(() => {
     const defaults = { inputDeviceId: 'default', outputDeviceId: 'default', inputVolume: 100, outputVolume: 100, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
     try { return { ...defaults, ...(JSON.parse(localStorage.getItem('nexora-voice-audio-settings') || '{}')) } } catch { return defaults }
@@ -1635,6 +1636,8 @@ export default function App() {
       deafened: Boolean(payload.deafened),
       is_speaking: Boolean(payload.is_speaking)
     }
+    // Broadcast status is newer than the last Presence snapshot, so keep it as the source of truth.
+    voiceStatusOverridesRef.current.set(`${roomId}:${payload.user_id}`, patch)
     setVoiceMembers(current => current.map(member =>
       member.user_id === payload.user_id ? { ...member, ...patch } : member
     ))
@@ -1788,9 +1791,11 @@ export default function App() {
             display_name: entry.display_name || 'Nexora member',
             avatar_url: entry.avatar_url || null,
             joined_at: entry.joined_at || null,
-            mic_muted: Boolean(entry.mic_muted),
-            deafened: Boolean(entry.deafened),
-            is_speaking: Boolean(entry.is_speaking)
+            ...((voiceStatusOverridesRef.current.get(`${room.id}:${entry.user_id || presenceKey}`)) || {
+              mic_muted: Boolean(entry.mic_muted),
+              deafened: Boolean(entry.deafened),
+              is_speaking: Boolean(entry.is_speaking)
+            })
           }))
         )
         const uniqueMembers = Array.from(new Map(members.map(member => [member.user_id, member])).values())
@@ -1854,9 +1859,11 @@ export default function App() {
             display_name: entry.display_name || 'Nexora member',
             avatar_url: entry.avatar_url || null,
             joined_at: entry.joined_at || null,
-            mic_muted: Boolean(entry.mic_muted),
-            deafened: Boolean(entry.deafened),
-            is_speaking: Boolean(entry.is_speaking)
+            ...((voiceStatusOverridesRef.current.get(`${joinedVoiceChannelId}:${entry.user_id || presenceKey}`)) || {
+              mic_muted: Boolean(entry.mic_muted),
+              deafened: Boolean(entry.deafened),
+              is_speaking: Boolean(entry.is_speaking)
+            })
           }))
         )
         const uniqueMembers = Array.from(new Map(members.map(member => [member.user_id, member])).values())
