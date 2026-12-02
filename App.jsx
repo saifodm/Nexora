@@ -2036,6 +2036,13 @@ export default function App() {
     voiceLocalStream?.getAudioTracks().forEach(track => {
       track.enabled = !nextMuted
     })
+    // Update this client's own participant row immediately; broadcasts do not echo to the sender.
+    applyVoiceMemberStatus({
+      user_id: session?.user?.id,
+      mic_muted: nextMuted,
+      deafened: voiceDeafenedRef.current,
+      is_speaking: false
+    }, joinedVoiceChannelId)
   }
 
   function toggleVoiceDeafen() {
@@ -2055,6 +2062,13 @@ export default function App() {
     voiceLocalStream?.getAudioTracks().forEach(track => {
       track.enabled = microphoneEnabled
     })
+    // Update this client's own participant row immediately; broadcasts do not echo to the sender.
+    applyVoiceMemberStatus({
+      user_id: session?.user?.id,
+      mic_muted: voiceMicMutedRef.current,
+      deafened: nextDeafened,
+      is_speaking: false
+    }, joinedVoiceChannelId)
   }
 
   const visibleMessages = useMemo(() => messages.filter(m =>
