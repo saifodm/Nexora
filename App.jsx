@@ -1636,18 +1636,9 @@ export default function App() {
   }
 
   function closeAllVoicePeers() {
-    // Detach callbacks before closing: close() can synchronously/asynchronously
-    // emit connectionstatechange, which otherwise re-enters closeVoicePeer()
-    // and schedules competing React state updates during disconnect cleanup.
-    const connections = Array.from(voicePeerConnectionsRef.current.values())
+    voicePeerConnectionsRef.current.forEach(connection => connection.close())
     voicePeerConnectionsRef.current.clear()
     voiceOfferStartedRef.current.clear()
-    connections.forEach(connection => {
-      connection.onicecandidate = null
-      connection.ontrack = null
-      connection.onconnectionstatechange = null
-      try { connection.close() } catch {}
-    })
     setRemoteVoiceStreams({})
   }
 
@@ -2025,29 +2016,15 @@ export default function App() {
     return () => {
       cancelled = true
       const leavingUserId = session?.user?.id
+      if (leavingUserId) {
+        voiceChannel.send({ type: 'broadcast', event: 'voice-member', payload: { action: 'left', user_id: leavingUserId } }).catch(() => {})
+      }
+      voiceChannel.untrack().catch(() => {})
+      if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
       voicePeerRemovalTimersRef.current.forEach(clearTimeout)
       voicePeerRemovalTimersRef.current.clear()
       closeAllVoicePeers()
-
-      // Keep the channel alive until the explicit leave broadcast is acknowledged.
-      // Removing it immediately after send() can race the outgoing packet and leave
-      // remote clients waiting for the slower Presence timeout/sync.
-      void (async () => {
-        if (leavingUserId) {
-          try {
-            await voiceChannel.send({
-              type: 'broadcast',
-              event: 'voice-member',
-              payload: { action: 'left', user_id: leavingUserId }
-            })
-          } catch (error) {
-            console.warn('Voice leave broadcast failed; Presence will reconcile:', error)
-          }
-        }
-        try { await voiceChannel.untrack() } catch {}
-        if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
-        await supabase.removeChannel(voiceChannel)
-      })()
+      supabase.removeChannel(voiceChannel)
     }
   }, [joinedVoiceChannelId, session?.user?.id, session?.user?.email, profile?.display_name, profile?.avatar_url, channels])
 
@@ -2144,10 +2121,6 @@ export default function App() {
     voicePeerRemovalTimersRef.current.forEach(clearTimeout)
     voicePeerRemovalTimersRef.current.clear()
     voiceJoinedAtRef.current = null
-    // Stop new signaling immediately while the Presence effect performs its
-    // acknowledged leave broadcast and removes its own channel instance.
-    voicePresenceChannelRef.current = null
-    voiceLocalStreamRef.current = null
     closeAllVoicePeers()
     setVoiceLocalStream(null)
     setJoinedVoiceChannelId(null)
@@ -2158,11 +2131,6 @@ export default function App() {
     setVoiceMicMuted(false)
     setVoiceDeafened(false)
     setVoiceIsSpeaking(false)
-
-    // Disconnecting should return to the community's channel view.
-    // Keep the selected voice room highlighted, but never leave the main
-    // content dependent on the voice-room view after its connection is torn down.
-    setMainView('channels')
   }
 
   function toggleVoiceMic() {
