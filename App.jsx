@@ -268,6 +268,8 @@ export default function App() {
   const [voicePresenceStatus, setVoicePresenceStatus] = useState('disconnected')
   const [voiceMicMuted, setVoiceMicMuted] = useState(false)
   const [voiceDeafened, setVoiceDeafened] = useState(false)
+  const voiceMicMutedRef = useRef(false)
+  const voiceDeafenedRef = useRef(false)
   const [voiceIsSpeaking, setVoiceIsSpeaking] = useState(false)
   const [voiceLocalStream, setVoiceLocalStream] = useState(null)
   const [remoteVoiceStreams, setRemoteVoiceStreams] = useState({})
@@ -1963,6 +1965,8 @@ export default function App() {
   async function joinVoiceRoom(channel = activeVoiceChannel) {
     if (!channel || channel.type !== 'voice' || !session?.user?.id) return
     if (joinedVoiceChannelId === channel.id) return
+    voiceMicMutedRef.current = false
+    voiceDeafenedRef.current = false
     setVoiceMicMuted(false)
     setVoiceDeafened(false)
     voiceJoinedAtRef.current = new Date().toISOString()
@@ -2016,21 +2020,41 @@ export default function App() {
     setJoinedVoiceChannelId(null)
     setVoiceMembers([])
     setVoicePresenceStatus('disconnected')
+    voiceMicMutedRef.current = false
+    voiceDeafenedRef.current = false
     setVoiceMicMuted(false)
     setVoiceDeafened(false)
     setVoiceIsSpeaking(false)
   }
 
   function toggleVoiceMic() {
-    // Use the rendered state directly so rapid clicks always alternate cleanly.
-    setVoiceMicMuted(current => !current)
+    // Refs provide an immediate source of truth for rapid consecutive clicks.
+    if (voiceDeafenedRef.current) return
+    const nextMuted = !voiceMicMutedRef.current
+    voiceMicMutedRef.current = nextMuted
+    setVoiceMicMuted(nextMuted)
+    voiceLocalStream?.getAudioTracks().forEach(track => {
+      track.enabled = !nextMuted
+    })
   }
 
   function toggleVoiceDeafen() {
-    const nextDeafened = !voiceDeafened
+    // Do not derive the next value from a possibly stale render closure.
+    const nextDeafened = !voiceDeafenedRef.current
+    voiceDeafenedRef.current = nextDeafened
     setVoiceDeafened(nextDeafened)
-    // Discord-style deafen also mutes the local microphone.
-    if (nextDeafened) setVoiceMicMuted(true)
+
+    // Deafen also mutes the microphone. Undeafening leaves it muted,
+    // matching the usual voice-chat behavior until the user unmutes manually.
+    if (nextDeafened) {
+      voiceMicMutedRef.current = true
+      setVoiceMicMuted(true)
+    }
+
+    const microphoneEnabled = !voiceMicMutedRef.current && !nextDeafened
+    voiceLocalStream?.getAudioTracks().forEach(track => {
+      track.enabled = microphoneEnabled
+    })
   }
 
   const visibleMessages = useMemo(() => messages.filter(m =>
@@ -2836,7 +2860,7 @@ const offlineList = communityRoster.filter(member => !onlineIds.has(member.id))
           </button>
           <div className="nexora-discord-user-controls">
             {joinedVoiceChannelId && <>
-              <button type="button" className={voiceMicMuted ? 'is-muted' : ''} title={voiceMicMuted ? 'Unmute microphone' : 'Mute microphone'} aria-label={voiceMicMuted ? 'Unmute microphone' : 'Mute microphone'} onClick={toggleVoiceMic}>{voiceMicMuted ? <MicOff size={18}/> : <Mic size={18}/>}</button>
+              <button type="button" className={voiceMicMuted ? 'is-muted' : ''} disabled={voiceDeafened} title={voiceDeafened ? 'Undeafen before unmuting' : voiceMicMuted ? 'Unmute microphone' : 'Mute microphone'} aria-label={voiceDeafened ? 'Undeafen before unmuting' : voiceMicMuted ? 'Unmute microphone' : 'Mute microphone'} onClick={toggleVoiceMic}>{voiceMicMuted ? <MicOff size={18}/> : <Mic size={18}/>}</button>
               <button type="button" className={voiceDeafened ? 'is-deafened' : ''} title={voiceDeafened ? 'Undeafen' : 'Deafen'} aria-label={voiceDeafened ? 'Undeafen' : 'Deafen'} onClick={toggleVoiceDeafen}>{voiceDeafened ? <VolumeX size={18}/> : <Headphones size={18}/>}</button>
             </>}
             <button type="button" title="Voice Settings" aria-label="Voice Settings" onClick={() => { setMainView('voice-settings'); setAccountMenuOpen(false); setSelectedProfile(null); setVoiceSettingsError('') }}><Settings size={19}/></button>
