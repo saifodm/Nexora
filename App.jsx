@@ -281,6 +281,7 @@ export default function App() {
   const voicePeerRemovalTimersRef = useRef(new Map())
   const voiceStatusOverridesRef = useRef(new Map())
   const voiceMembershipOverridesRef = useRef(new Map())
+  const voiceNotificationAudioContextRef = useRef(null)
   const voiceJoinAttemptRef = useRef(0)
   const voiceJoinInProgressRef = useRef(false)
   const [voiceAudioSettings, setVoiceAudioSettings] = useState(() => {
@@ -1636,9 +1637,18 @@ export default function App() {
   }
 
   function closeAllVoicePeers() {
-    voicePeerConnectionsRef.current.forEach(connection => connection.close())
+    // Detach callbacks before closing: close() can synchronously/asynchronously
+    // emit connectionstatechange, which otherwise re-enters closeVoicePeer()
+    // and schedules competing React state updates during disconnect cleanup.
+    const connections = Array.from(voicePeerConnectionsRef.current.values())
     voicePeerConnectionsRef.current.clear()
     voiceOfferStartedRef.current.clear()
+    connections.forEach(connection => {
+      connection.onicecandidate = null
+      connection.ontrack = null
+      connection.onconnectionstatechange = null
+      try { connection.close() } catch {}
+    })
     setRemoteVoiceStreams({})
   }
 
@@ -1657,10 +1667,61 @@ export default function App() {
     return Array.from(next.values())
   }
 
+  function getVoiceNotificationAudioContext() {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext
+      if (!AudioContextClass) return null
+      if (!voiceNotificationAudioContextRef.current) {
+        voiceNotificationAudioContextRef.current = new AudioContextClass()
+      }
+      return voiceNotificationAudioContextRef.current
+    } catch {
+      return null
+    }
+  }
+
+  function playVoiceMembershipSound(action) {
+    if (action !== 'joined' && action !== 'left') return
+    const audioContext = voiceNotificationAudioContextRef.current
+    if (!audioContext || audioContext.state !== 'running') return
+    try {
+      const now = audioContext.currentTime
+      const notes = action === 'joined'
+        ? [{ frequency: 660, start: 0 }, { frequency: 880, start: 0.11 }]
+        : [{ frequency: 660, start: 0 }, { frequency: 440, start: 0.11 }]
+      notes.forEach(({ frequency, start }) => {
+        const oscillator = audioContext.createOscillator()
+        const gain = audioContext.createGain()
+        oscillator.type = 'sine'
+        oscillator.frequency.setValueAtTime(frequency, now + start)
+        gain.gain.setValueAtTime(0.0001, now + start)
+        gain.gain.exponentialRampToValueAtTime(0.055, now + start + 0.018)
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + 0.16)
+        oscillator.connect(gain)
+        gain.connect(audioContext.destination)
+        oscillator.start(now + start)
+        oscillator.stop(now + start + 0.17)
+      })
+    } catch {
+      // Notification audio is optional and must never affect voice connectivity.
+    }
+  }
+
+  function prepareVoiceNotificationAudio(action) {
+    const audioContext = getVoiceNotificationAudioContext()
+    if (!audioContext) return
+    if (audioContext.state === 'suspended') {
+      audioContext.resume().then(() => playVoiceMembershipSound(action)).catch(() => {})
+    } else {
+      playVoiceMembershipSound(action)
+    }
+  }
+
   function applyVoiceMembershipEvent(payload, roomId = joinedVoiceChannelId) {
     if (!roomId || !payload?.action) return
     const userId = payload.user_id || payload.member?.user_id
     if (!userId) return
+    if (userId !== session?.user?.id) playVoiceMembershipSound(payload.action)
     voiceMembershipOverridesRef.current.set(`${roomId}:${userId}`, {
       action: payload.action,
       userId,
@@ -2016,15 +2077,29 @@ export default function App() {
     return () => {
       cancelled = true
       const leavingUserId = session?.user?.id
-      if (leavingUserId) {
-        voiceChannel.send({ type: 'broadcast', event: 'voice-member', payload: { action: 'left', user_id: leavingUserId } }).catch(() => {})
-      }
-      voiceChannel.untrack().catch(() => {})
-      if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
       voicePeerRemovalTimersRef.current.forEach(clearTimeout)
       voicePeerRemovalTimersRef.current.clear()
       closeAllVoicePeers()
-      supabase.removeChannel(voiceChannel)
+
+      // Keep the channel alive until the explicit leave broadcast is acknowledged.
+      // Removing it immediately after send() can race the outgoing packet and leave
+      // remote clients waiting for the slower Presence timeout/sync.
+      void (async () => {
+        if (leavingUserId) {
+          try {
+            await voiceChannel.send({
+              type: 'broadcast',
+              event: 'voice-member',
+              payload: { action: 'left', user_id: leavingUserId }
+            })
+          } catch (error) {
+            console.warn('Voice leave broadcast failed; Presence will reconcile:', error)
+          }
+        }
+        try { await voiceChannel.untrack() } catch {}
+        if (voicePresenceChannelRef.current === voiceChannel) voicePresenceChannelRef.current = null
+        await supabase.removeChannel(voiceChannel)
+      })()
     }
   }, [joinedVoiceChannelId, session?.user?.id, session?.user?.email, profile?.display_name, profile?.avatar_url, channels])
 
@@ -2049,6 +2124,9 @@ export default function App() {
   async function joinVoiceRoom(channel = activeVoiceChannel) {
     if (!channel || channel.type !== 'voice' || !session?.user?.id) return
     if (joinedVoiceChannelId === channel.id || voiceJoinInProgressRef.current) return
+
+    // Unlock notification audio from the user's room-join click.
+    prepareVoiceNotificationAudio('joined')
 
     // Prevent rapid room clicks from starting overlapping microphone requests.
     voiceJoinInProgressRef.current = true
@@ -2109,6 +2187,7 @@ export default function App() {
 
   function leaveVoiceRoom() {
     // Invalidate any microphone permission request that is still in flight.
+    playVoiceMembershipSound('left')
     voiceJoinAttemptRef.current += 1
     voiceJoinInProgressRef.current = false
     stopMicrophoneTest()
@@ -2121,6 +2200,10 @@ export default function App() {
     voicePeerRemovalTimersRef.current.forEach(clearTimeout)
     voicePeerRemovalTimersRef.current.clear()
     voiceJoinedAtRef.current = null
+    // Stop new signaling immediately while the Presence effect performs its
+    // acknowledged leave broadcast and removes its own channel instance.
+    voicePresenceChannelRef.current = null
+    voiceLocalStreamRef.current = null
     closeAllVoicePeers()
     setVoiceLocalStream(null)
     setJoinedVoiceChannelId(null)
@@ -2131,6 +2214,11 @@ export default function App() {
     setVoiceMicMuted(false)
     setVoiceDeafened(false)
     setVoiceIsSpeaking(false)
+
+    // Disconnecting should return to the community's channel view.
+    // Keep the selected voice room highlighted, but never leave the main
+    // content dependent on the voice-room view after its connection is torn down.
+    setMainView('channels')
   }
 
   function toggleVoiceMic() {
