@@ -279,6 +279,8 @@ export default function App() {
   const voiceJoinedAtRef = useRef(null)
   const voicePeerRemovalTimersRef = useRef(new Map())
   const voiceStatusOverridesRef = useRef(new Map())
+  const voiceJoinAttemptRef = useRef(0)
+  const voiceJoinInProgressRef = useRef(false)
   const [voiceAudioSettings, setVoiceAudioSettings] = useState(() => {
     const defaults = { inputDeviceId: 'default', outputDeviceId: 'default', inputVolume: 100, outputVolume: 100, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
     try { return { ...defaults, ...(JSON.parse(localStorage.getItem('nexora-voice-audio-settings') || '{}')) } } catch { return defaults }
@@ -1971,7 +1973,11 @@ export default function App() {
 
   async function joinVoiceRoom(channel = activeVoiceChannel) {
     if (!channel || channel.type !== 'voice' || !session?.user?.id) return
-    if (joinedVoiceChannelId === channel.id) return
+    if (joinedVoiceChannelId === channel.id || voiceJoinInProgressRef.current) return
+
+    // Prevent rapid room clicks from starting overlapping microphone requests.
+    voiceJoinInProgressRef.current = true
+    const joinAttempt = ++voiceJoinAttemptRef.current
     voiceMicMutedRef.current = false
     voiceDeafenedRef.current = false
     setVoiceMicMuted(false)
@@ -1985,6 +1991,16 @@ export default function App() {
         throw new Error('Microphone access is not available in this environment.')
       }
       const capture = await createConfiguredVoiceInput()
+
+      // The user may have disconnected while the browser permission prompt was open.
+      // Dispose of this late stream instead of silently reconnecting them.
+      if (joinAttempt !== voiceJoinAttemptRef.current) {
+        capture.stream?.getTracks().forEach(track => track.stop())
+        capture.rawStream?.getTracks().forEach(track => track.stop())
+        capture.context?.close().catch(() => {})
+        return
+      }
+
       voiceRawStreamRef.current?.getTracks().forEach(track => track.stop())
       voiceInputAudioContextRef.current?.close().catch(() => {})
       voiceRawStreamRef.current = capture.rawStream
@@ -1997,11 +2013,18 @@ export default function App() {
       setNotice('Microphone ready. Connecting your voice room audio…')
       refreshAudioDevices()
     } catch (error) {
+      if (joinAttempt !== voiceJoinAttemptRef.current) return
       setVoiceLocalStream(null)
       setNotice(`Joined the room, but microphone access was unavailable: ${error.message || 'Permission denied'}`)
+    } finally {
+      if (joinAttempt === voiceJoinAttemptRef.current) {
+        voiceJoinInProgressRef.current = false
+      }
     }
 
-    setJoinedVoiceChannelId(channel.id)
+    if (joinAttempt === voiceJoinAttemptRef.current) {
+      setJoinedVoiceChannelId(channel.id)
+    }
   }
 
   function openVoiceChannel(channel) {
@@ -2012,6 +2035,9 @@ export default function App() {
   }
 
   function leaveVoiceRoom() {
+    // Invalidate any microphone permission request that is still in flight.
+    voiceJoinAttemptRef.current += 1
+    voiceJoinInProgressRef.current = false
     stopMicrophoneTest()
     voiceLocalStream?.getTracks().forEach(track => track.stop())
     voiceRawStreamRef.current?.getTracks().forEach(track => track.stop())
